@@ -5,7 +5,7 @@ move around the buffer. Toggle a highlighted occurrence to remove its group.
 
 The default provider order is **LSP → Tree-sitter → word search**. Each provider
 is tried until one returns matches. Pin several symbols at once; each group uses
-the next color in your palette. Highlights belong to the buffer and follow edits
+the next highlight group in your list. Highlights belong to the buffer and follow edits
 using extmarks. No key mappings are installed.
 
 ## Requirements
@@ -63,8 +63,14 @@ All defaults:
 ```lua
 require('pinhl').setup({
     providers = { 'lsp', 'treesitter', 'search' },
-    colors = { '#f38ba8', '#fab387', '#f9e2af', '#a6e3a1', '#89b4fa', '#cba6f7' },
-    foreground = '#1e1e2e',
+    highlight_groups = {
+        'PinhlRed',
+        'PinhlOrange',
+        'PinhlYellow',
+        'PinhlGreen',
+        'PinhlBlue',
+        'PinhlPurple',
+    },
     priority = 200,
     timeout_ms = 1000,
     max_file_size = 1024 * 1024,
@@ -73,20 +79,27 @@ require('pinhl').setup({
         whole_word = true,
         case_sensitive = true,
     },
+    document_highlight = {
+        enabled = false,
+        highlight_group = 'PinhlDocumentHighlight',
+        priority = 150,
+    },
 })
 ```
 
 | Option | Behavior |
 | --- | --- |
 | `providers` | Ordered nonempty list of `lsp`, `treesitter`, and/or `search`. Omit a provider to disable it. |
-| `colors` | Nonempty list of background colors in `#RRGGBB` format; cycles for successive groups. |
-| `foreground` | Text color for pinned groups in `#RRGGBB` format. |
-| `priority` | Extmark highlight priority. |
+| `highlight_groups` | Nonempty list of highlight group names; cycles for successive pinned symbols. |
+| `priority` | Extmark priority for pinned highlights. |
 | `timeout_ms` | Positive LSP timeout in milliseconds; falls back when it expires. |
 | `max_file_size` | Skip buffers larger than this number of bytes; `0` disables the limit. |
 | `excluded_filetypes` | Filetypes in which new highlights are disabled. |
 | `search.whole_word` | Restrict search to complete keyword matches using the buffer's `iskeyword`. |
 | `search.case_sensitive` | Case sensitivity of word search, independent of `ignorecase` and `smartcase`. |
+| `document_highlight.enabled` | Enable automatic temporary LSP highlights on `CursorHold`. Defaults to `false`. |
+| `document_highlight.highlight_group` | Highlight group for temporary LSP references, independent of pinned groups. |
+| `document_highlight.priority` | Extmark priority for temporary highlights. |
 
 For example, use only LSP and Tree-sitter:
 
@@ -94,10 +107,31 @@ For example, use only LSP and Tree-sitter:
 require('pinhl').setup({ providers = { 'lsp', 'treesitter' } })
 ```
 
-Groups use the highlight names `Pinhl1`, `Pinhl2`, and so on. You can define these
-groups yourself to override the palette. Defaults are restored on `ColorScheme`
-when the groups are undefined. Calling `setup()` again clears existing pins and
-pending requests before applying the new configuration.
+The plugin supplies default definitions for `PinhlRed`, `PinhlOrange`,
+`PinhlYellow`, `PinhlGreen`, `PinhlBlue`, and `PinhlPurple`.
+`PinhlDocumentHighlight` links to `LspReferenceText` by default. Existing theme or
+user definitions are preserved; undefined default groups are restored on
+`ColorScheme`. Custom group names are used directly and must be defined by your
+theme or configuration.
+
+For example, define your own groups and select them by name:
+
+```lua
+vim.api.nvim_set_hl(0, 'MyPinnedReference', { fg = '#1e1e2e', bg = '#f38ba8' })
+vim.api.nvim_set_hl(0, 'MyDocumentReference', { link = 'Visual' })
+
+require('pinhl').setup({
+    highlight_groups = { 'MyPinnedReference', 'Search' },
+    document_highlight = {
+        enabled = true,
+        highlight_group = 'MyDocumentReference',
+    },
+})
+```
+
+Place custom definitions in your colorscheme configuration or a `ColorScheme`
+autocmd if they should survive theme changes. Calling `setup()` again clears
+existing pins and pending requests before applying the new configuration.
 
 ## API and commands
 
@@ -117,7 +151,7 @@ pinhl.clear_temporary(bufnr) -- Clear only temporary highlights and their pendin
 LSP results arrive asynchronously; a `true` return value does not guarantee that
 a provider found matches. Clear functions succeed even when there is nothing to
 clear. `get_groups()` returns a fresh list of
-`{ color, provider, pending, ranges }` records. Ranges are
+`{ highlight_group, provider, pending, ranges }` records. Ranges are
 `{ start_row, start_col, end_row, end_col }`, zero-based, byte-indexed, end-exclusive.
 `provider` is unset while a request is pending.
 
@@ -132,21 +166,30 @@ clear. `get_groups()` returns a fresh list of
 
 ## Optional temporary highlights
 
-To add temporary LSP highlights on `CursorHold`:
+Enable temporary LSP highlights on `CursorHold` through setup:
 
 ```lua
-local group = vim.api.nvim_create_augroup('MyPinhl', { clear = true })
-vim.api.nvim_create_autocmd('CursorHold', {
-    group = group,
-    callback = function() require('pinhl').document_highlight() end,
+require('pinhl').setup({
+    document_highlight = {
+        enabled = true,
+        highlight_group = 'PinhlDocumentHighlight',
+        priority = 150,
+    },
 })
 ```
 
-Temporary highlights use `LspReferenceText` and a separate namespace. They clear
-on cursor movement, mode changes, and buffer leave. Pins remain until you toggle
-or clear them, unload their buffer, or call `setup()` again. Disable any separate
-automatic `vim.lsp.buf.document_highlight()` integration when using this feature,
-so the two integrations do not draw overlapping temporary highlights.
+The plugin manages its own `CursorHold` autocmd and checks for attached LSP clients
+that support document highlights. Setup does not add one autocmd per client.
+Temporary highlights use the configured group and a separate namespace. They
+clear on cursor movement, mode changes, buffer leave, and LSP detach. Pins remain
+until you toggle or clear them, unload their buffer, or call `setup()` again.
+Disabling automatic highlights through setup also cancels pending requests.
+
+Remove other automatic document highlight integrations when enabling this
+feature. If you prefer your own `CursorHold` integration, leave `enabled = false`
+and call `require('pinhl').document_highlight()` yourself. The manual API remains
+available regardless of `enabled`. Temporary highlights use only LSP; the
+`providers` list controls manual pinning.
 
 ## Provider behavior
 

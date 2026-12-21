@@ -101,11 +101,11 @@ test('whole word, case sensitive search with multiple colors', function()
     vim.api.nvim_win_set_cursor(0, { 1, 27 })
     pinhl.pin()
     equal(2, #groups())
-    equal(2, groups()[2].color)
+    equal('PinhlOrange', groups()[2].highlight_group)
     vim.api.nvim_win_set_cursor(0, { 1, 7 })
     pinhl.toggle()
     equal(1, #groups())
-    equal(2, groups()[1].color)
+    equal('PinhlOrange', groups()[1].highlight_group)
 end)
 
 test('search options and punctuation', function()
@@ -122,14 +122,23 @@ test('search options and punctuation', function()
     equal({}, groups())
 end)
 
-test('color cycling and default highlight groups', function()
-    pinhl.setup({ providers = { 'search' }, colors = { '#112233', '#445566' }, priority = 123 })
+test('custom highlight groups cycle and preserve their definitions', function()
+    vim.api.nvim_set_hl(0, 'CustomPinhlFirst', { bg = '#112233' })
+    vim.api.nvim_set_hl(0, 'CustomPinhlSecond', { bg = '#445566' })
+    pinhl.setup({
+        providers = { 'search' },
+        highlight_groups = { 'CustomPinhlFirst', 'CustomPinhlSecond' },
+        priority = 123,
+    })
     lines({ 'alpha beta gamma' })
     for _, col in ipairs({ 0, 6, 11 }) do
         vim.api.nvim_win_set_cursor(0, { 1, col })
         pinhl.pin()
     end
-    equal({ 1, 2, 1 }, vim.tbl_map(function(group) return group.color end, groups()))
+    equal(
+        { 'CustomPinhlFirst', 'CustomPinhlSecond', 'CustomPinhlFirst' },
+        vim.tbl_map(function(group) return group.highlight_group end, groups())
+    )
     equal(
         123,
         vim.api.nvim_buf_get_extmarks(
@@ -140,18 +149,28 @@ test('color cycling and default highlight groups', function()
             { details = true }
         )[1][4].priority
     )
-    equal(0x112233, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+    local marks = vim.api.nvim_buf_get_extmarks(
+        0,
+        vim.api.nvim_create_namespace('pinhl'),
+        0,
+        -1,
+        { details = true }
+    )
+    equal('CustomPinhlFirst', marks[1][4].hl_group)
+    equal('CustomPinhlSecond', marks[2][4].hl_group)
+    equal(0x112233, vim.api.nvim_get_hl(0, { name = 'CustomPinhlFirst' }).bg)
 end)
 
-test('setup updates palette and preserves user highlight overrides', function()
-    pinhl.setup({ colors = { '#123456' } })
-    equal(0x123456, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
-    vim.api.nvim_set_hl(0, 'Pinhl1', { bg = '#abcdef' })
-    pinhl.setup({ colors = { '#654321' } })
-    equal(0xabcdef, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
-    vim.api.nvim_set_hl(0, 'Pinhl1', {})
+test('default highlight groups preserve theme overrides and restore on ColorScheme', function()
+    pinhl.setup()
+    equal(0xf38ba8, vim.api.nvim_get_hl(0, { name = 'PinhlRed' }).bg)
+    equal('LspReferenceText', vim.api.nvim_get_hl(0, { name = 'PinhlDocumentHighlight' }).link)
+    vim.api.nvim_set_hl(0, 'PinhlRed', { bg = '#abcdef' })
+    pinhl.setup()
+    equal(0xabcdef, vim.api.nvim_get_hl(0, { name = 'PinhlRed' }).bg)
+    vim.api.nvim_set_hl(0, 'PinhlRed', {})
     vim.api.nvim_exec_autocmds('ColorScheme', {})
-    equal(0x654321, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+    equal(0xf38ba8, vim.api.nvim_get_hl(0, { name = 'PinhlRed' }).bg)
 end)
 
 test('word search preserves the search register and hlsearch', function()
@@ -199,11 +218,15 @@ end)
 
 test('setup validation', function()
     for _, options in ipairs({
-        { colors = {} },
+        { highlight_groups = {} },
         { providers = { 'unknown' } },
         { timeout_ms = 0 },
         { priority = -1 },
-        { colors = { 'invalid' } },
+        { highlight_groups = { '' } },
+        { highlight_groups = { 123 } },
+        { document_highlight = { enabled = 'yes' } },
+        { document_highlight = { highlight_group = '' } },
+        { document_highlight = { priority = -1 } },
         { search = { whole_word = 'yes' } },
     }) do
         assert(not pcall(pinhl.setup, options), 'accepted invalid setup ' .. vim.inspect(options))
@@ -360,6 +383,119 @@ test('buffer unload cancels pending requests', function()
     vim.api.nvim_buf_delete(bufnr, { force = true })
     vim.wait(350, function() return false end, 10)
     equal({}, pinhl.get_groups(bufnr))
+end)
+
+test('automatic document highlights are opt-in and setup does not duplicate autocmds', function()
+    local function count()
+        return #vim.api.nvim_get_autocmds({ group = 'Pinhl', event = 'CursorHold' })
+    end
+    pinhl.setup()
+    equal(0, count())
+    pinhl.setup({ document_highlight = { enabled = true } })
+    equal(1, count())
+    pinhl.setup({ document_highlight = { enabled = true } })
+    equal(1, count())
+    pinhl.setup({ document_highlight = { enabled = false } })
+    equal(0, count())
+end)
+
+test('automatic document highlights use a separate custom group and priority', function()
+    vim.api.nvim_set_hl(0, 'CustomDocumentHighlight', { bg = '#123456' })
+    vim.api.nvim_set_hl(0, 'CustomPinnedHighlight', { bg = '#654321' })
+    pinhl.setup({
+        providers = { 'search' },
+        highlight_groups = { 'CustomPinnedHighlight' },
+        document_highlight = {
+            enabled = true,
+            highlight_group = 'CustomDocumentHighlight',
+            priority = 75,
+        },
+    })
+    lines({ 'alpha alpha' })
+    attach('normal')
+    attach('normal')
+    local ns = vim.api.nvim_create_namespace('pinhl.temporary')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    assert(
+        vim.wait(
+            1000,
+            function() return #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) == 2 end,
+            10
+        )
+    )
+    local marks = vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })
+    equal('CustomDocumentHighlight', marks[1][4].hl_group)
+    equal(75, marks[1][4].priority)
+    equal(1, #vim.api.nvim_get_autocmds({ group = 'Pinhl', event = 'CursorHold' }))
+    pinhl.pin()
+    equal({}, vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+    local pinned = vim.api.nvim_buf_get_extmarks(
+        0,
+        vim.api.nvim_create_namespace('pinhl'),
+        0,
+        -1,
+        { details = true }
+    )
+    equal('CustomPinnedHighlight', pinned[1][4].hl_group)
+    equal(200, pinned[1][4].priority)
+end)
+
+test('disabling automatic document highlights cancels pending requests', function()
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    pinhl.setup({ document_highlight = { enabled = false } })
+    vim.wait(350, function() return false end, 10)
+    equal(
+        {},
+        vim.api.nvim_buf_get_extmarks(
+            0,
+            vim.api.nvim_create_namespace('pinhl.temporary'),
+            0,
+            -1,
+            {}
+        )
+    )
+end)
+
+test('movement cancels pending temporary highlights even if the cursor returns', function()
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    vim.api.nvim_exec_autocmds('CursorMovedC', {})
+    vim.wait(350, function() return false end, 10)
+    equal(
+        {},
+        vim.api.nvim_buf_get_extmarks(
+            0,
+            vim.api.nvim_create_namespace('pinhl.temporary'),
+            0,
+            -1,
+            {}
+        )
+    )
+end)
+
+test('LSP detach clears temporary highlights and preserves pins', function()
+    pinhl.setup({ providers = { 'search' }, document_highlight = { enabled = true } })
+    lines({ 'alpha alpha beta beta' }, 1, 12)
+    local client = attach('normal')
+    pinhl.pin()
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    local ns = vim.api.nvim_create_namespace('pinhl.temporary')
+    assert(
+        vim.wait(
+            1000,
+            function() return #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) > 0 end,
+            10
+        )
+    )
+    vim.lsp.buf_detach_client(vim.api.nvim_get_current_buf(), client.id)
+    equal({}, vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+    equal(1, #groups())
 end)
 
 test('temporary highlights clear on movement and do not cover pins', function()

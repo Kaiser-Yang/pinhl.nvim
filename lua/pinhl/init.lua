@@ -2,31 +2,45 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace('pinhl')
 local temporary_namespace = vim.api.nvim_create_namespace('pinhl.temporary')
 local states, temporary = {}, {}
-local managed_highlights = {}
 local initialized = false
 
 local defaults = {
     providers = { 'lsp', 'treesitter', 'search' },
-    colors = { '#f38ba8', '#fab387', '#f9e2af', '#a6e3a1', '#89b4fa', '#cba6f7' },
-    foreground = '#1e1e2e',
+    highlight_groups = {
+        'PinhlRed',
+        'PinhlOrange',
+        'PinhlYellow',
+        'PinhlGreen',
+        'PinhlBlue',
+        'PinhlPurple',
+    },
     priority = 200,
     timeout_ms = 1000,
     max_file_size = 1024 * 1024,
     excluded_filetypes = {},
     search = { whole_word = true, case_sensitive = true },
+    document_highlight = {
+        enabled = false,
+        highlight_group = 'PinhlDocumentHighlight',
+        priority = 150,
+    },
 }
 local config = vim.deepcopy(defaults)
+local default_highlights = {
+    PinhlRed = { fg = '#1e1e2e', bg = '#f38ba8' },
+    PinhlOrange = { fg = '#1e1e2e', bg = '#fab387' },
+    PinhlYellow = { fg = '#1e1e2e', bg = '#f9e2af' },
+    PinhlGreen = { fg = '#1e1e2e', bg = '#a6e3a1' },
+    PinhlBlue = { fg = '#1e1e2e', bg = '#89b4fa' },
+    PinhlPurple = { fg = '#1e1e2e', bg = '#cba6f7' },
+    PinhlDocumentHighlight = { link = 'LspReferenceText' },
+}
 
 local function buffer(bufnr) return bufnr and bufnr ~= 0 and bufnr or vim.api.nvim_get_current_buf() end
 
 local function set_highlights()
-    for i, color in ipairs(config.colors) do
-        local name = 'Pinhl' .. i
-        local current = vim.api.nvim_get_hl(0, { name = name })
-        if next(current) == nil or vim.deep_equal(current, managed_highlights[name]) then
-            vim.api.nvim_set_hl(0, name, { fg = config.foreground, bg = color })
-            managed_highlights[name] = vim.api.nvim_get_hl(0, { name = name })
-        end
+    for name, definition in pairs(default_highlights) do
+        vim.api.nvim_set_hl(0, name, vim.tbl_extend('force', definition, { default = true }))
     end
 end
 
@@ -94,7 +108,7 @@ local function valid_range(bufnr, range)
     return sc <= #start_line and ec <= #end_line
 end
 
-local function add_marks(bufnr, ns, ranges, hl_group)
+local function add_marks(bufnr, ns, ranges, hl_group, priority)
     local marks, seen = {}, {}
     for _, range in ipairs(ranges) do
         local key = table.concat(range, ':')
@@ -104,7 +118,7 @@ local function add_marks(bufnr, ns, ranges, hl_group)
                 end_row = range[3],
                 end_col = range[4],
                 hl_group = hl_group,
-                priority = config.priority,
+                priority = priority,
                 right_gravity = true,
                 end_right_gravity = false,
                 invalidate = true,
@@ -183,15 +197,20 @@ function M.pin()
     if not ctx then return false end
     local state = states[ctx.bufnr]
     if not state then
-        state = { bufnr = ctx.bufnr, groups = {}, next_color = 1 }
+        state = { bufnr = ctx.bufnr, groups = {}, next_highlight = 1 }
         states[ctx.bufnr] = state
     end
     if at_cursor(state, ctx.row, ctx.col) then return true end
     M.clear_temporary(ctx.bufnr)
     vim.lsp.util.buf_clear_references(ctx.bufnr)
-    local group =
-        { marks = {}, pending = true, row = ctx.row, col = ctx.col, color = state.next_color }
-    state.next_color = state.next_color % #config.colors + 1
+    local group = {
+        marks = {},
+        pending = true,
+        row = ctx.row,
+        col = ctx.col,
+        highlight_group = config.highlight_groups[state.next_highlight],
+    }
+    state.next_highlight = state.next_highlight % #config.highlight_groups + 1
     state.groups[#state.groups + 1] = group
     local function active()
         return states[ctx.bufnr] == state and vim.tbl_contains(state.groups, group)
@@ -203,7 +222,8 @@ function M.pin()
             return
         end
         group.pending, group.cancel, group.provider = false, nil, provider
-        group.marks = add_marks(ctx.bufnr, namespace, ranges, 'Pinhl' .. group.color)
+        group.marks =
+            add_marks(ctx.bufnr, namespace, ranges, group.highlight_group, config.priority)
         if #group.marks == 0 then remove(state, group) end
     end
     local function attempt(index)
@@ -273,7 +293,13 @@ function M.document_highlight()
         state = states[ctx.bufnr]
         if state and at_cursor(state, ctx.row, ctx.col) then return end
         request.cancel = nil
-        add_marks(ctx.bufnr, temporary_namespace, ranges, 'LspReferenceText')
+        add_marks(
+            ctx.bufnr,
+            temporary_namespace,
+            ranges,
+            config.document_highlight.highlight_group,
+            config.document_highlight.priority
+        )
     end)
     if temporary[ctx.bufnr] == request then request.cancel = cancel end
 end
@@ -292,7 +318,7 @@ function M.get_groups(bufnr)
             end
         end
         groups[#groups + 1] = {
-            color = group.color,
+            highlight_group = group.highlight_group,
             provider = group.provider,
             pending = group.pending,
             ranges = ranges,
@@ -315,18 +341,32 @@ function M.setup(options)
         )
     end
     assert(
-        vim.islist(next_config.colors) and #next_config.colors > 0,
-        'pinhl: colors must be a nonempty list'
+        vim.islist(next_config.highlight_groups) and #next_config.highlight_groups > 0,
+        'pinhl: highlight_groups must be a nonempty list'
     )
-    for _, color in ipairs(next_config.colors) do
+    for _, name in ipairs(next_config.highlight_groups) do
         assert(
-            type(color) == 'string' and color:match('^#%x%x%x%x%x%x$'),
-            'pinhl: colors must contain hex RGB colors'
+            type(name) == 'string' and name ~= '' and not name:find('%s'),
+            'pinhl: highlight_groups must contain highlight group names'
         )
     end
+    local document_highlight = next_config.document_highlight
+    assert(type(document_highlight) == 'table', 'pinhl: document_highlight must be a table')
     assert(
-        type(next_config.foreground) == 'string' and next_config.foreground:match('^#%x%x%x%x%x%x$'),
-        'pinhl: foreground must be a hex RGB color'
+        type(document_highlight.enabled) == 'boolean',
+        'pinhl: document_highlight.enabled must be a boolean'
+    )
+    assert(
+        type(document_highlight.highlight_group) == 'string'
+            and document_highlight.highlight_group ~= ''
+            and not document_highlight.highlight_group:find('%s'),
+        'pinhl: document_highlight.highlight_group must be a highlight group name'
+    )
+    assert(
+        type(document_highlight.priority) == 'number'
+            and document_highlight.priority >= 0
+            and document_highlight.priority % 1 == 0,
+        'pinhl: document_highlight.priority must be a nonnegative integer'
     )
     for _, name in ipairs({ 'priority', 'timeout_ms', 'max_file_size' }) do
         local value = next_config[name]
@@ -359,10 +399,20 @@ function M.setup(options)
         group = augroup,
         callback = function(ev) M.clear_all(ev.buf) end,
     })
-    vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'ModeChanged', 'BufLeave' }, {
-        group = augroup,
-        callback = function(ev) M.clear_temporary(ev.buf) end,
-    })
+    vim.api.nvim_create_autocmd(
+        { 'CursorMoved', 'CursorMovedI', 'CursorMovedC', 'ModeChanged', 'BufLeave', 'LspDetach' },
+        {
+            group = augroup,
+            callback = function(ev) M.clear_temporary(ev.buf) end,
+        }
+    )
+    if config.document_highlight.enabled then
+        vim.api.nvim_create_autocmd('CursorHold', {
+            desc = 'Temporarily highlight LSP references',
+            group = augroup,
+            callback = M.document_highlight,
+        })
+    end
     set_highlights()
     initialized = true
 end
