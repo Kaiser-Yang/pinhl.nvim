@@ -2,6 +2,7 @@ local pinhl = require('pinhl')
 local passed, failures = 0, {}
 local clients = {}
 local test_number = 0
+assert(vim.fn.exists(':Pinhl') == 0, 'requiring pinhl must not register commands before setup')
 
 local function equal(expected, actual)
     assert(
@@ -68,8 +69,7 @@ local function attach(mode)
     return client
 end
 
-test('no default key mappings and Pinhl subcommand dispatch', function()
-    vim.cmd.runtime('plugin/pinhl.lua')
+test('setup registers commands without default mappings', function()
     equal('', vim.fn.maparg('grh', 'n'))
     equal('', vim.fn.maparg('grH', 'n'))
     equal(2, vim.fn.exists(':Pinhl'))
@@ -328,7 +328,7 @@ test('multiple LSP clients merge duplicate responses', function()
     equal(2, #groups()[1].ranges)
 end)
 
-for _, mode in ipairs({ 'empty', 'error' }) do
+for _, mode in ipairs({ 'empty', 'error', 'unsupported', 'invalid' }) do
     test('LSP ' .. mode .. ' response falls back to original word after moving', function()
         pinhl.setup()
         lines({ 'alpha alpha beta beta' })
@@ -383,6 +383,105 @@ test('buffer unload cancels pending requests', function()
     vim.api.nvim_buf_delete(bufnr, { force = true })
     vim.wait(350, function() return false end, 10)
     equal({}, pinhl.get_groups(bufnr))
+end)
+
+local function temporary_marks()
+    return vim.api.nvim_buf_get_extmarks(
+        0,
+        vim.api.nvim_create_namespace('pinhl.temporary'),
+        0,
+        -1,
+        { details = true }
+    )
+end
+
+local function temporary_ranges()
+    return vim.tbl_map(
+        function(mark) return { mark[2], mark[3], mark[4].end_row, mark[4].end_col } end,
+        temporary_marks()
+    )
+end
+
+test('temporary highlights fall back to search without an LSP', function()
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    equal({ { 0, 0, 0, 5 }, { 0, 6, 0, 11 } }, temporary_ranges())
+end)
+
+test('temporary highlights try Tree-sitter before search without an LSP', function()
+    vim.bo.filetype = 'c'
+    vim.treesitter.query.set(
+        'c',
+        'locals',
+        [[
+        [(translation_unit) (function_definition) (compound_statement)] @local.scope
+        (parameter_declaration declarator: (identifier) @local.definition.parameter)
+        (identifier) @local.reference
+    ]]
+    )
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines(
+        { 'int f(int value) {', '  return value;', '}', 'int g(int value) { return value; }' },
+        1,
+        10
+    )
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    equal({ { 0, 10, 0, 15 }, { 1, 9, 1, 14 } }, temporary_ranges())
+end)
+
+for _, mode in ipairs({ 'empty', 'error', 'unsupported', 'invalid' }) do
+    test('temporary highlights fall back after LSP ' .. mode, function()
+        pinhl.setup({ document_highlight = { enabled = true } })
+        lines({ 'alpha alpha' })
+        attach(mode)
+        vim.api.nvim_exec_autocmds('CursorHold', {})
+        assert(vim.wait(1000, function() return #temporary_marks() == 2 end, 10))
+        equal({ { 0, 0, 0, 5 }, { 0, 6, 0, 11 } }, temporary_ranges())
+    end)
+end
+
+test('temporary LSP timeout falls back and ignores the late response', function()
+    pinhl.setup({ timeout_ms = 30, document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    assert(vim.wait(1000, function() return #temporary_marks() == 2 end, 10))
+    local marks = temporary_marks()
+    vim.wait(350, function() return false end, 10)
+    equal(marks, temporary_marks())
+end)
+
+test('temporary highlights respect disabled providers and their order', function()
+    pinhl.setup({ providers = { 'lsp' }, document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    equal({}, temporary_marks())
+    pinhl.setup({ providers = { 'search', 'lsp' }, document_highlight = { enabled = true } })
+    attach('delayed')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    equal(2, #temporary_marks())
+end)
+
+test('edits prevent late empty LSP responses from applying fallback highlights', function()
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    attach('delayed_empty')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    vim.api.nvim_buf_set_text(0, 0, 0, 0, 0, { 'x ' })
+    vim.wait(350, function() return false end, 10)
+    equal({}, temporary_marks())
+end)
+
+test('pinning cancels pending temporary fallback highlights', function()
+    pinhl.setup({ document_highlight = { enabled = true } })
+    lines({ 'alpha alpha' })
+    attach('delayed_empty')
+    vim.api.nvim_exec_autocmds('CursorHold', {})
+    pinhl.pin()
+    wait_complete()
+    equal('search', groups()[1].provider)
+    equal({}, temporary_marks())
 end)
 
 test('automatic document highlights are opt-in and setup does not duplicate autocmds', function()

@@ -19,12 +19,16 @@ using extmarks. No key mappings are installed.
 
 ## Installation
 
-With [lazy.nvim](https://github.com/folke/lazy.nvim):
+With [lazy.nvim](https://github.com/folke/lazy.nvim), enabling automatic highlights:
 
 ```lua
 {
     'Kaiser-Yang/pinhl.nvim',
-    opts = {},
+    event = 'CursorHold',
+    cmd = 'Pinhl',
+    opts = {
+        document_highlight = { enabled = true },
+    },
 }
 ```
 
@@ -39,22 +43,26 @@ With another package manager, install `Kaiser-Yang/pinhl.nvim` and call
 `require('pinhl').setup()` after loading it. Calling `pin()` or `toggle()` without
 setup initializes the defaults.
 
+Commands are created by `setup()`. Declare `cmd = 'Pinhl'` in your lazy-loading
+spec so the command can trigger loading. When automatic document highlights are
+enabled, use `event = 'CursorHold'` to load when the cursor first rests.
+
 ## Key mappings
 
 Choose your own keys with `vim.keymap.set()`. For example:
 
 ```lua
-local pinhl = require('pinhl')
-pinhl.setup()
-
-vim.keymap.set('n', 'grh', pinhl.toggle, { desc = 'Toggle pinned references' })
-vim.keymap.set('n', 'grH', pinhl.clear_all, { desc = 'Clear buffer pinned references' })
+vim.keymap.set('n', 'grh', function() require('pinhl').toggle() end,
+    { desc = 'Toggle pinned references' })
+vim.keymap.set('n', 'grH', function() require('pinhl').clear_all() end,
+    { desc = 'Clear buffer pinned references' })
 ```
 
-Put the mappings after loading the plugin, for example in your lazy.nvim
-`config` function. These keys are examples; the plugin never sets them itself.
-Use `pinhl.pin` for a key that only adds a group, or `pinhl.clear_current` for a
-key that only removes the group under the cursor.
+Requiring the module inside the callbacks allows lazy managers to load the plugin
+on first use. These keys are examples; the plugin never sets them itself. Call
+`require('pinhl').pin()` for a key that only adds a group, or
+`require('pinhl').clear_current()` for a key that only removes the group under the
+cursor.
 
 ## Configuration
 
@@ -89,7 +97,7 @@ require('pinhl').setup({
 
 | Option | Behavior |
 | --- | --- |
-| `providers` | Ordered nonempty list of `lsp`, `treesitter`, and/or `search`. Omit a provider to disable it. |
+| `providers` | Ordered nonempty list of `lsp`, `treesitter`, and/or `search`, shared by pinned and temporary highlights. Omit a provider to disable it. |
 | `highlight_groups` | Nonempty list of highlight group names; cycles for successive pinned symbols. |
 | `priority` | Extmark priority for pinned highlights. |
 | `timeout_ms` | Positive LSP timeout in milliseconds; falls back when it expires. |
@@ -97,8 +105,8 @@ require('pinhl').setup({
 | `excluded_filetypes` | Filetypes in which new highlights are disabled. |
 | `search.whole_word` | Restrict search to complete keyword matches using the buffer's `iskeyword`. |
 | `search.case_sensitive` | Case sensitivity of word search, independent of `ignorecase` and `smartcase`. |
-| `document_highlight.enabled` | Enable automatic temporary LSP highlights on `CursorHold`. Defaults to `false`. |
-| `document_highlight.highlight_group` | Highlight group for temporary LSP references, independent of pinned groups. |
+| `document_highlight.enabled` | Enable automatic temporary highlights on `CursorHold`. Defaults to `false`. |
+| `document_highlight.highlight_group` | Highlight group for temporary references, independent of pinned groups. |
 | `document_highlight.priority` | Extmark priority for temporary highlights. |
 
 For example, use only LSP and Tree-sitter:
@@ -143,7 +151,7 @@ pinhl.clear_current()        -- Remove the group under the cursor.
 pinhl.clear_all()            -- Clear all pinned/temporary highlights in the current buffer.
 pinhl.clear_all(bufnr)       -- Clear a particular buffer; 0 also means the current buffer.
 pinhl.get_groups(bufnr)      -- Snapshot of groups in a buffer, for inspection/integration.
-pinhl.document_highlight()   -- Optional temporary LSP highlight; skips pinned symbols.
+pinhl.document_highlight()   -- Optional temporary highlight with provider fallback; skips pins.
 pinhl.clear_temporary(bufnr) -- Clear only temporary highlights and their pending request.
 ```
 
@@ -166,7 +174,7 @@ clear. `get_groups()` returns a fresh list of
 
 ## Optional temporary highlights
 
-Enable temporary LSP highlights on `CursorHold` through setup:
+Enable temporary highlights on `CursorHold` through setup:
 
 ```lua
 require('pinhl').setup({
@@ -178,8 +186,11 @@ require('pinhl').setup({
 })
 ```
 
-The plugin manages its own `CursorHold` autocmd and checks for attached LSP clients
-that support document highlights. Setup does not add one autocmd per client.
+The plugin manages its own `CursorHold` autocmd. Temporary highlights use the same
+`providers` list as pinned highlights: by default, LSP → Tree-sitter → word search.
+Missing LSP support, empty/error responses, and LSP timeouts fall through to the
+next provider. Invalid ranges are discarded; if none remain, the next provider
+is tried. Setup does not add one autocmd per client.
 Temporary highlights use the configured group and a separate namespace. They
 clear on cursor movement, mode changes, buffer leave, and LSP detach. Pins remain
 until you toggle or clear them, unload their buffer, or call `setup()` again.
@@ -188,8 +199,9 @@ Disabling automatic highlights through setup also cancels pending requests.
 Remove other automatic document highlight integrations when enabling this
 feature. If you prefer your own `CursorHold` integration, leave `enabled = false`
 and call `require('pinhl').document_highlight()` yourself. The manual API remains
-available regardless of `enabled`. Temporary highlights use only LSP; the
-`providers` list controls manual pinning.
+available regardless of `enabled`. Pending temporary requests are canceled on
+movement or clearing, and stale results after edits, buffer changes, or a new pin
+cannot trigger fallback highlights at the old cursor position.
 
 ## Provider behavior
 
@@ -219,7 +231,7 @@ Run from the repository root with Neovim and Python 3 installed:
 
 ```sh
 XDG_STATE_HOME="$PWD/.test-state" nvim --headless -u tests/minimal.lua -l tests/run.lua
-stylua --check lua plugin tests
+stylua --check lua tests
 ```
 
 Tests exercise actual Neovim extmarks, a real C Tree-sitter parser, and a local

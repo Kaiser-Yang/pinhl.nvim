@@ -34,21 +34,24 @@ while (message := read()) is not None:
     result = None
     if method == "initialize":
         result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1,
-                                   "documentHighlightProvider": True}}
+                                   "documentHighlightProvider": mode != "unsupported"}}
     elif method == "textDocument/didOpen":
         document = params["textDocument"]
         documents[document["uri"]] = document["text"]
     elif method == "textDocument/didChange":
         documents[params["textDocument"]["uri"]] = params["contentChanges"][0]["text"]
     elif method == "textDocument/documentHighlight":
-        if mode == "delayed":
+        if mode in {"delayed", "delayed_empty"}:
             time.sleep(0.25)
         if mode == "error":
             send({"jsonrpc": "2.0", "id": message["id"],
                   "error": {"code": -32603, "message": "test error"}})
             continue
         result = []
-        if mode != "empty":
+        if mode == "invalid":
+            result = [{"range": {"start": {"line": 0, "character": 0},
+                                 "end": {"line": 0, "character": 0}}}]
+        elif mode not in {"empty", "delayed_empty"}:
             text = documents[params["textDocument"]["uri"]]
             lines = text.splitlines()
             position = params["position"]

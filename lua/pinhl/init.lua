@@ -155,6 +155,54 @@ local function unchanged(ctx)
         and vim.api.nvim_buf_get_changedtick(ctx.bufnr) == ctx.tick
 end
 
+local function collect(ctx, active, done)
+    local stopped, cancel = false, nil
+    local function finish(ranges, provider)
+        stopped, cancel = true, nil
+        done(ranges, provider)
+    end
+    local function attempt(index)
+        if stopped or not active() then return end
+        if not unchanged(ctx) then
+            finish({})
+            return
+        end
+        local provider = ctx.config.providers[index]
+        if not provider then
+            finish({})
+            return
+        end
+        local function complete(ranges)
+            if stopped or not active() then return end
+            if not unchanged(ctx) then
+                finish({})
+                return
+            end
+            ranges = vim.tbl_filter(
+                function(range) return valid_range(ctx.bufnr, range) end,
+                ranges
+            )
+            if #ranges > 0 then
+                finish(ranges, provider)
+            else
+                attempt(index + 1)
+            end
+        end
+        local implementation = require('pinhl.providers.' .. provider)
+        if provider == 'lsp' then
+            local stop = implementation.collect(ctx, complete)
+            if not stopped then cancel = stop end
+        else
+            complete(implementation.collect(ctx))
+        end
+    end
+    attempt(1)
+    return function()
+        stopped = true
+        if cancel then cancel() end
+    end
+end
+
 function M.clear_temporary(bufnr)
     bufnr = buffer(bufnr)
     local request = temporary[bufnr]
@@ -226,34 +274,8 @@ function M.pin()
             add_marks(ctx.bufnr, namespace, ranges, group.highlight_group, config.priority)
         if #group.marks == 0 then remove(state, group) end
     end
-    local function attempt(index)
-        if not active() then return end
-        if not unchanged(ctx) then
-            remove(state, group)
-            return
-        end
-        local provider = config.providers[index]
-        if not provider then
-            remove(state, group)
-            return
-        end
-        local function complete(ranges)
-            if not active() then return end
-            if #ranges > 0 then
-                apply(ranges, provider)
-            else
-                attempt(index + 1)
-            end
-        end
-        local implementation = require('pinhl.providers.' .. provider)
-        if provider == 'lsp' then
-            local cancel = implementation.collect(ctx, complete)
-            if active() and group.pending then group.cancel = cancel end
-        else
-            complete(implementation.collect(ctx))
-        end
-    end
-    attempt(1)
+    local cancel = collect(ctx, active, apply)
+    if active() and group.pending then group.cancel = cancel end
     return true
 end
 
@@ -270,7 +292,7 @@ function M.toggle()
     return M.pin()
 end
 
--- Optional CursorHold integration: temporary LSP highlights use a separate namespace.
+-- Optional CursorHold integration: temporary highlights use a separate namespace.
 function M.document_highlight()
     if not initialized then M.setup() end
     local ctx = context()
@@ -280,7 +302,7 @@ function M.document_highlight()
     if state and at_cursor(state, ctx.row, ctx.col) then return end
     local request = {}
     temporary[ctx.bufnr] = request
-    local cancel = require('pinhl.providers.lsp').collect(ctx, function(ranges)
+    local function active()
         if
             temporary[ctx.bufnr] ~= request
             or not unchanged(ctx)
@@ -288,10 +310,12 @@ function M.document_highlight()
             or vim.api.nvim_get_current_buf() ~= ctx.bufnr
             or not vim.deep_equal(vim.api.nvim_win_get_cursor(0), { ctx.row + 1, ctx.col })
         then
-            return
+            return false
         end
         state = states[ctx.bufnr]
-        if state and at_cursor(state, ctx.row, ctx.col) then return end
+        return not state or not at_cursor(state, ctx.row, ctx.col)
+    end
+    local cancel = collect(ctx, active, function(ranges)
         request.cancel = nil
         add_marks(
             ctx.bufnr,
@@ -301,7 +325,7 @@ function M.document_highlight()
             config.document_highlight.priority
         )
     end)
-    if temporary[ctx.bufnr] == request then request.cancel = cancel end
+    if active() then request.cancel = cancel end
 end
 
 function M.get_groups(bufnr)
@@ -408,13 +432,39 @@ function M.setup(options)
     )
     if config.document_highlight.enabled then
         vim.api.nvim_create_autocmd('CursorHold', {
-            desc = 'Temporarily highlight LSP references',
+            desc = 'Temporarily highlight symbol references',
             group = augroup,
             callback = M.document_highlight,
         })
     end
     set_highlights()
     initialized = true
+    local subcommands = {
+        toggle = 'toggle',
+        pin = 'pin',
+        clear = 'clear_current',
+        clear_all = 'clear_all',
+    }
+    local names = vim.tbl_keys(subcommands)
+    table.sort(names)
+    vim.api.nvim_create_user_command('Pinhl', function(args)
+        local method = subcommands[args.args]
+        if not method then
+            error(
+                'pinhl: unknown subcommand '
+                    .. args.args
+                    .. '; expected '
+                    .. table.concat(names, ', ')
+            )
+        end
+        M[method]()
+    end, {
+        desc = 'Manage pinned symbol highlights',
+        nargs = 1,
+        complete = function(arg_lead)
+            return vim.tbl_filter(function(name) return vim.startswith(name, arg_lead) end, names)
+        end,
+    })
 end
 
 return M

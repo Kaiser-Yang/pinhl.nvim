@@ -12,6 +12,8 @@ CONTENTS                                                        *pinhl*
 SETUP                                                         *pinhl-setup*
 
 Requires Neovim 0.11+. There are no required dependencies and no default keymaps.
+Commands are registered by setup(). For a lazy.nvim-like plugin spec, use
+cmd = 'Pinhl'; when automatic highlights are enabled, use event = 'CursorHold'.
 >
     require('pinhl').setup({
         providers = { 'lsp', 'treesitter', 'search' },
@@ -31,7 +33,8 @@ Requires Neovim 0.11+. There are no required dependencies and no default keymaps
         },
     })
 <
-providers           Ordered nonempty provider list. Omit to disable a provider.
+providers           Ordered nonempty provider list, used by both pinned and
+                    temporary highlights. Omit to disable a provider.
 highlight_groups    Nonempty list of highlight group names; cycles through pins.
 priority            Nonnegative extmark priority for pinned highlights.
 timeout_ms          Positive LSP timeout in milliseconds.
@@ -41,7 +44,7 @@ search.whole_word   Match complete keywords using 'iskeyword'.
 search.case_sensitive
                     Control search case sensitivity independently of settings.
 document_highlight.enabled
-                    Enable automatic temporary LSP highlights on CursorHold.
+                    Enable automatic temporary highlights on CursorHold.
 document_highlight.highlight_group
                     Highlight group for temporary highlights.
 document_highlight.priority
@@ -60,9 +63,10 @@ initialize defaults if setup was not called.
 
 Example user mappings (none are installed by the plugin):
 >
-    local pinhl = require('pinhl')
-    vim.keymap.set('n', 'grh', pinhl.toggle, { desc = 'Toggle pinned references' })
-    vim.keymap.set('n', 'grH', pinhl.clear_all, { desc = 'Clear pinned references' })
+    vim.keymap.set('n', 'grh', function() require('pinhl').toggle() end,
+        { desc = 'Toggle pinned references' })
+    vim.keymap.set('n', 'grH', function() require('pinhl').clear_all() end,
+        { desc = 'Clear pinned references' })
 <
 =============================================================================
 API                                                             *pinhl-api*
@@ -91,12 +95,14 @@ require('pinhl').get_groups({bufnr})
     exclusive end. provider is unset while the request is pending.
 
 require('pinhl').document_highlight()
-    Temporary LSP highlights using document_highlight.highlight_group. Skips pins.
+    Temporary highlights using document_highlight.highlight_group. Skips pins.
     Set document_highlight.enabled = true to let the plugin manage CursorHold.
     Manual calls also work when enabled = false. Temporary highlights clear on
     movement, mode changes, buffer leave, and LSP detach. Remove other automatic
-    documentHighlight integrations when enabling this feature. Temporary highlights
-    use only LSP; providers controls manual pinning.
+    documentHighlight integrations when enabling this feature. Uses the same
+    providers list as pins: LSP -> Tree-sitter -> word search by default. Missing
+    LSP support, errors, empty results, timeouts, and invalid ranges fall through.
+    Stale requests cannot apply fallback highlights after movement or edits.
 
 require('pinhl').clear_temporary({bufnr})
     Clear temporary highlights and cancel the temporary request only.
