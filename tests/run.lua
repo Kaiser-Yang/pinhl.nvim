@@ -68,18 +68,30 @@ local function attach(mode)
     return client
 end
 
-test('no default key mappings and runtime commands', function()
+test('no default key mappings and Pinhl subcommand dispatch', function()
     vim.cmd.runtime('plugin/pinhl.lua')
     equal('', vim.fn.maparg('grh', 'n'))
     equal('', vim.fn.maparg('grH', 'n'))
-    for _, name in ipairs({ 'PinhlToggle', 'PinhlPin', 'PinhlClear', 'PinhlClearAll' }) do
-        equal(2, vim.fn.exists(':' .. name))
-    end
+    equal(2, vim.fn.exists(':Pinhl'))
+    equal(0, vim.fn.exists(':PinhlToggle'))
     lines({ 'alpha alpha' })
-    vim.cmd.PinhlToggle()
+    vim.cmd('Pinhl toggle')
     equal(2, #groups()[1].ranges)
-    vim.cmd.PinhlClearAll()
+    vim.cmd('Pinhl clear')
     equal({}, groups())
+    vim.cmd('Pinhl pin')
+    equal(2, #groups()[1].ranges)
+    vim.cmd('Pinhl clear_all')
+    equal({}, groups())
+end)
+
+test('Pinhl validates subcommands and completes names', function()
+    equal({ 'clear', 'clear_all', 'pin', 'toggle' }, vim.fn.getcompletion('Pinhl ', 'cmdline'))
+    equal({ 'clear', 'clear_all' }, vim.fn.getcompletion('Pinhl cl', 'cmdline'))
+    equal({ 'toggle' }, vim.fn.getcompletion('Pinhl to', 'cmdline'))
+    assert(not pcall(vim.cmd, 'Pinhl'))
+    assert(not pcall(vim.cmd, 'Pinhl unknown'))
+    assert(not pcall(vim.cmd, 'Pinhl pin extra'))
 end)
 
 test('whole word, case sensitive search with multiple colors', function()

@@ -123,10 +123,12 @@ clear. `get_groups()` returns a fresh list of
 
 | Command | API |
 | --- | --- |
-| `:PinhlToggle` | `toggle()` |
-| `:PinhlPin` | `pin()` |
-| `:PinhlClear` | `clear_current()` |
-| `:PinhlClearAll` | `clear_all()` |
+| `:Pinhl toggle` | `toggle()` |
+| `:Pinhl pin` | `pin()` |
+| `:Pinhl clear` | `clear_current()` |
+| `:Pinhl clear_all` | `clear_all()` |
+
+`:Pinhl` requires one subcommand and supports Tab completion.
 
 ## Optional temporary highlights
 

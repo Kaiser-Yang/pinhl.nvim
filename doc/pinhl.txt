@@ -82,14 +82,17 @@ require('pinhl').clear_temporary({bufnr})
 =============================================================================
 COMMANDS                                                   *pinhl-commands*
 
-                                                        *:PinhlToggle*
-:PinhlToggle        Toggle the group under the cursor.
-                                                        *:PinhlPin*
-:PinhlPin           Pin the symbol under the cursor.
-                                                        *:PinhlClear*
-:PinhlClear         Clear the group under the cursor.
-                                                        *:PinhlClearAll*
-:PinhlClearAll      Clear all pinned/temporary highlights in this buffer.
+                                                        *:Pinhl*
+:Pinhl {subcommand} Requires one subcommand. Supports Tab completion.
+
+                                                        *pinhl-toggle*
+:Pinhl toggle      Toggle the group under the cursor.
+                                                        *pinhl-pin*
+:Pinhl pin         Pin the symbol under the cursor.
+                                                        *pinhl-clear*
+:Pinhl clear       Clear the group under the cursor.
+                                                        *pinhl-clear_all*
+:Pinhl clear_all   Clear all pinned/temporary highlights in this buffer.
 
 =============================================================================
 PROVIDERS                                                 *pinhl-providers*
