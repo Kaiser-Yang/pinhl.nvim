@@ -1,0 +1,5 @@
+*.log
+doc/tags
+.test-state/
+__pycache__/
+*.pyc

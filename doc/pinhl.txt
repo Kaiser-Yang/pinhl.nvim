@@ -1,0 +1,114 @@
+*pinhl.txt*                     Pinned symbol highlights
+
+=============================================================================
+CONTENTS                                                        *pinhl*
+
+    Setup                         |pinhl-setup|
+    API                           |pinhl-api|
+    Commands                      |pinhl-commands|
+    Providers                     |pinhl-providers|
+
+=============================================================================
+SETUP                                                         *pinhl-setup*
+
+Requires Neovim 0.11+. There are no required dependencies and no default keymaps.
+>
+    require('pinhl').setup({
+        providers = { 'lsp', 'treesitter', 'search' },
+        colors = { '#f38ba8', '#fab387', '#f9e2af', '#a6e3a1', '#89b4fa', '#cba6f7' },
+        foreground = '#1e1e2e',
+        priority = 200,
+        timeout_ms = 1000,
+        max_file_size = 1024 * 1024,
+        excluded_filetypes = {},
+        search = { whole_word = true, case_sensitive = true },
+    })
+<
+providers           Ordered nonempty provider list. Omit to disable a provider.
+colors              Nonempty list of background colors (#RRGGBB).
+foreground          Foreground color (#RRGGBB).
+priority            Nonnegative extmark priority.
+timeout_ms          Positive LSP timeout in milliseconds.
+max_file_size       Buffer size limit in bytes; 0 disables it.
+excluded_filetypes  Filetypes for which new highlights are disabled.
+search.whole_word   Match complete keywords using 'iskeyword'.
+search.case_sensitive
+                    Control search case sensitivity independently of settings.
+
+Groups use Pinhl1, Pinhl2, etc. Custom highlight definitions override defaults.
+Calling setup again clears pins and pending requests. pin() and toggle() lazily
+initialize defaults if setup was not called.
+
+Example user mappings (none are installed by the plugin):
+>
+    local pinhl = require('pinhl')
+    vim.keymap.set('n', 'grh', pinhl.toggle, { desc = 'Toggle pinned references' })
+    vim.keymap.set('n', 'grH', pinhl.clear_all, { desc = 'Clear pinned references' })
+<
+=============================================================================
+API                                                             *pinhl-api*
+
+require('pinhl').setup({opts})
+    Configure the plugin and clear previous state.
+
+require('pinhl').toggle()
+    Unpin a group under the cursor, or pin a new symbol.
+
+require('pinhl').pin()
+    Pin without removing an existing group. Returns false for excluded buffers,
+    otherwise true; asynchronous LSP results may still be pending or empty.
+
+require('pinhl').clear_current()
+    Remove the group under the cursor. Always returns true.
+
+require('pinhl').clear_all({bufnr})
+    Clear pinned/temporary highlights and cancel requests. Defaults to the current
+    buffer; 0 also means current buffer. Always returns true.
+
+require('pinhl').get_groups({bufnr})
+    Return a fresh list of { color, provider, pending, ranges } records. Ranges are
+    { start_row, start_col, end_row, end_col }, zero-based byte columns with an
+    exclusive end. provider is unset while the request is pending.
+
+require('pinhl').document_highlight()
+    Optional temporary LSP highlights using LspReferenceText. Skips pins. Add your
+    own CursorHold autocmd to call this. Temporary highlights clear on movement,
+    mode changes, and buffer leave. Use it instead of other documentHighlight
+    integrations to avoid overlapping temporary highlights.
+
+require('pinhl').clear_temporary({bufnr})
+    Clear temporary highlights and cancel the temporary request only.
+
+=============================================================================
+COMMANDS                                                   *pinhl-commands*
+
+                                                        *:PinhlToggle*
+:PinhlToggle        Toggle the group under the cursor.
+                                                        *:PinhlPin*
+:PinhlPin           Pin the symbol under the cursor.
+                                                        *:PinhlClear*
+:PinhlClear         Clear the group under the cursor.
+                                                        *:PinhlClearAll*
+:PinhlClearAll      Clear all pinned/temporary highlights in this buffer.
+
+=============================================================================
+PROVIDERS                                                 *pinhl-providers*
+
+lsp         Combines textDocument/documentHighlight results from attached clients.
+            Converts each client's position encoding and deduplicates ranges.
+            Empty/error responses and timeouts fall back to the next provider.
+treesitter  Resolves definitions and references using locals queries and enclosing
+            scopes. Requires a parser and locals.scm; nvim-treesitter can supply
+            both. Missing queries/parsers and unresolved symbols fall through.
+            Query-based resolution is best effort, including injected languages.
+search      Finds the original keyword throughout the current buffer. Includes
+            strings, comments, and unrelated symbols with the same spelling.
+            Does not modify the search register or 'hlsearch'.
+
+Pins stay while the cursor moves, follow edits using extmarks, and are cleared on
+buffer unload. Ranges fully deleted by an edit are invalidated. New references are
+not automatically collected; clear and repin to refresh a symbol's matches.
+Pending results after edits, unloads, or cancellation are ignored. A repeated
+toggle at the pending request's position cancels it.
+
+vim:tw=78:ts=4:ft=help:norl:

@@ -1,0 +1,384 @@
+local pinhl = require('pinhl')
+local passed, failures = 0, {}
+local clients = {}
+local test_number = 0
+
+local function equal(expected, actual)
+    assert(
+        vim.deep_equal(expected, actual),
+        ('expected %s, got %s'):format(vim.inspect(expected), vim.inspect(actual))
+    )
+end
+
+local function test(name, fn)
+    for _, client in ipairs(clients) do
+        client:stop(true)
+    end
+    clients = {}
+    pinhl.clear_all()
+    vim.cmd.enew({ bang = true })
+    test_number = test_number + 1
+    vim.api.nvim_buf_set_name(0, vim.fn.getcwd() .. '/tests/fixture-' .. test_number .. '.txt')
+    vim.bo.filetype = 'text'
+    pinhl.setup({ providers = { 'search' } })
+    local ok, err = xpcall(fn, debug.traceback)
+    if ok then
+        passed = passed + 1
+        print('PASS ' .. name)
+    else
+        failures[#failures + 1] = name .. ': ' .. err
+        print('FAIL ' .. failures[#failures])
+    end
+end
+
+local function lines(values, row, col)
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, values)
+    vim.api.nvim_win_set_cursor(0, { row or 1, col or 0 })
+end
+
+local function groups() return pinhl.get_groups() end
+
+local function wait_complete()
+    assert(
+        vim.wait(2000, function()
+            local current = groups()
+            return #current == 0 or not current[1].pending
+        end, 10),
+        'highlight request did not complete'
+    )
+end
+
+local function attach(mode)
+    local bufnr = vim.api.nvim_get_current_buf()
+    local id = vim.lsp.start({
+        name = 'pinhl-test-' .. mode,
+        cmd = { 'python3', vim.fn.getcwd() .. '/tests/lsp_server.py', mode },
+        root_dir = vim.fn.getcwd(),
+    }, {
+        bufnr = bufnr,
+        reuse_client = function() return false end,
+    })
+    assert(id, 'could not start test LSP')
+    local client = vim.lsp.get_client_by_id(id)
+    clients[#clients + 1] = client
+    assert(
+        vim.wait(2000, function() return client.initialized end, 10),
+        'LSP initialization timed out'
+    )
+    return client
+end
+
+test('no default key mappings and runtime commands', function()
+    vim.cmd.runtime('plugin/pinhl.lua')
+    equal('', vim.fn.maparg('grh', 'n'))
+    equal('', vim.fn.maparg('grH', 'n'))
+    for _, name in ipairs({ 'PinhlToggle', 'PinhlPin', 'PinhlClear', 'PinhlClearAll' }) do
+        equal(2, vim.fn.exists(':' .. name))
+    end
+    lines({ 'alpha alpha' })
+    vim.cmd.PinhlToggle()
+    equal(2, #groups()[1].ranges)
+    vim.cmd.PinhlClearAll()
+    equal({}, groups())
+end)
+
+test('whole word, case sensitive search with multiple colors', function()
+    lines({ 'alpha alpha alphabet Alpha beta beta' })
+    pinhl.pin()
+    equal({ { 0, 0, 0, 5 }, { 0, 6, 0, 11 } }, groups()[1].ranges)
+    vim.api.nvim_win_set_cursor(0, { 1, 27 })
+    pinhl.pin()
+    equal(2, #groups())
+    equal(2, groups()[2].color)
+    vim.api.nvim_win_set_cursor(0, { 1, 7 })
+    pinhl.toggle()
+    equal(1, #groups())
+    equal(2, groups()[1].color)
+end)
+
+test('search options and punctuation', function()
+    pinhl.setup({
+        providers = { 'search' },
+        search = { case_sensitive = false, whole_word = false },
+    })
+    lines({ 'foo Foo foobar . foo' })
+    pinhl.pin()
+    equal(4, #groups()[1].ranges)
+    pinhl.clear_all()
+    vim.api.nvim_win_set_cursor(0, { 1, 15 })
+    pinhl.pin()
+    equal({}, groups())
+end)
+
+test('color cycling and default highlight groups', function()
+    pinhl.setup({ providers = { 'search' }, colors = { '#112233', '#445566' }, priority = 123 })
+    lines({ 'alpha beta gamma' })
+    for _, col in ipairs({ 0, 6, 11 }) do
+        vim.api.nvim_win_set_cursor(0, { 1, col })
+        pinhl.pin()
+    end
+    equal({ 1, 2, 1 }, vim.tbl_map(function(group) return group.color end, groups()))
+    equal(
+        123,
+        vim.api.nvim_buf_get_extmarks(
+            0,
+            vim.api.nvim_create_namespace('pinhl'),
+            0,
+            -1,
+            { details = true }
+        )[1][4].priority
+    )
+    equal(0x112233, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+end)
+
+test('setup updates palette and preserves user highlight overrides', function()
+    pinhl.setup({ colors = { '#123456' } })
+    equal(0x123456, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+    vim.api.nvim_set_hl(0, 'Pinhl1', { bg = '#abcdef' })
+    pinhl.setup({ colors = { '#654321' } })
+    equal(0xabcdef, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+    vim.api.nvim_set_hl(0, 'Pinhl1', {})
+    vim.api.nvim_exec_autocmds('ColorScheme', {})
+    equal(0x654321, vim.api.nvim_get_hl(0, { name = 'Pinhl1' }).bg)
+end)
+
+test('word search preserves the search register and hlsearch', function()
+    lines({ 'alpha alpha' })
+    vim.fn.setreg('/', 'existing search')
+    vim.o.hlsearch = false
+    pinhl.pin()
+    equal('existing search', vim.fn.getreg('/'))
+    equal(false, vim.o.hlsearch)
+end)
+
+test('buffer isolation, clear and setup reset', function()
+    lines({ 'alpha alpha' })
+    pinhl.pin()
+    local first = vim.api.nvim_get_current_buf()
+    vim.cmd.enew()
+    lines({ 'beta beta' })
+    pinhl.pin()
+    pinhl.clear_all(0)
+    equal({}, groups())
+    equal(1, #pinhl.get_groups(first))
+    pinhl.setup()
+    equal({}, pinhl.get_groups(first))
+end)
+
+test('extmarks follow edits and disappear after deleting the word', function()
+    lines({ 'alpha alpha' })
+    pinhl.pin()
+    vim.api.nvim_buf_set_text(0, 0, 0, 0, 0, { 'x ' })
+    equal({ { 0, 2, 0, 7 }, { 0, 8, 0, 13 } }, groups()[1].ranges)
+    vim.api.nvim_buf_set_text(0, 0, 2, 0, 7, { '' })
+    equal(1, #groups()[1].ranges)
+end)
+
+test('excluded filetypes and file size limit', function()
+    lines({ 'alpha alpha' })
+    pinhl.setup({ excluded_filetypes = { 'text' } })
+    equal(false, pinhl.pin())
+    pinhl.setup({ max_file_size = 2 })
+    equal(false, pinhl.pin())
+    pinhl.setup({ max_file_size = 0, providers = { 'search' } })
+    equal(true, pinhl.pin())
+    equal(1, #groups())
+end)
+
+test('setup validation', function()
+    for _, options in ipairs({
+        { colors = {} },
+        { providers = { 'unknown' } },
+        { timeout_ms = 0 },
+        { priority = -1 },
+        { colors = { 'invalid' } },
+        { search = { whole_word = 'yes' } },
+    }) do
+        assert(not pcall(pinhl.setup, options), 'accepted invalid setup ' .. vim.inspect(options))
+    end
+end)
+
+test('fallback without a parser or LSP', function()
+    pinhl.setup()
+    lines({ 'alpha alpha' })
+    pinhl.pin()
+    equal('search', groups()[1].provider)
+end)
+
+test('Tree-sitter distinguishes shadowed variables', function()
+    vim.bo.filetype = 'c'
+    vim.treesitter.query.set(
+        'c',
+        'locals',
+        [[
+        [(translation_unit) (function_definition) (compound_statement)] @local.scope
+        (parameter_declaration declarator: (identifier) @local.definition.parameter)
+        (init_declarator declarator: (identifier) @local.definition.var)
+        (identifier) @local.reference
+    ]]
+    )
+    pinhl.setup({ providers = { 'treesitter' } })
+    lines({
+        'int f(int value) {',
+        '  value++;',
+        '  { int value = 1; value++; }',
+        '  return value;',
+        '}',
+    }, 2, 2)
+    pinhl.pin()
+    equal(1, #groups())
+    equal('treesitter', groups()[1].provider)
+    equal({ { 0, 10, 0, 15 }, { 1, 2, 1, 7 }, { 3, 9, 3, 14 } }, groups()[1].ranges)
+    vim.api.nvim_win_set_cursor(0, { 3, 19 })
+    pinhl.pin()
+    equal(2, #groups())
+    equal({ { 2, 8, 2, 13 }, { 2, 19, 2, 24 } }, groups()[2].ranges)
+end)
+
+test('Tree-sitter parent-scope definition metadata', function()
+    vim.bo.filetype = 'c'
+    vim.treesitter.query.set(
+        'c',
+        'locals',
+        [[
+        [(translation_unit) (compound_statement)] @local.scope
+        ((function_definition
+            declarator: (function_declarator declarator: (identifier) @local.definition.function)) @local.scope
+            (#set! definition.function.scope "parent"))
+        (parameter_declaration declarator: (identifier) @local.definition.parameter)
+        (identifier) @local.reference
+    ]]
+    )
+    pinhl.setup({ providers = { 'treesitter' } })
+    lines(
+        { 'int f() { return 1; }', 'int g(int f) { return f; }', 'int h() { return f(); }' },
+        1,
+        4
+    )
+    pinhl.pin()
+    equal('treesitter', groups()[1].provider)
+    equal({ { 0, 4, 0, 5 }, { 2, 17, 2, 18 } }, groups()[1].ranges)
+end)
+
+test('Tree-sitter missing query and unresolved globals fall back', function()
+    vim.bo.filetype = 'c'
+    pinhl.setup()
+    lines({ 'int f() { return unknown + unknown; }' }, 1, 17)
+    pinhl.pin()
+    equal('search', groups()[1].provider)
+    pinhl.clear_all()
+    vim.treesitter.query.set('c', 'locals', '')
+    pinhl.pin()
+    equal('search', groups()[1].provider)
+end)
+
+test('real LSP UTF-16 requests and deduplicated responses', function()
+    pinhl.setup()
+    lines({ '😀 alpha alpha', 'alpha' }, 1, 5)
+    attach('normal')
+    pinhl.pin()
+    wait_complete()
+    equal('lsp', groups()[1].provider)
+    equal({ { 0, 5, 0, 10 }, { 0, 11, 0, 16 }, { 1, 0, 1, 5 } }, groups()[1].ranges)
+end)
+
+test('multiple LSP clients merge duplicate responses', function()
+    pinhl.setup()
+    lines({ 'alpha alpha' })
+    attach('normal')
+    attach('normal')
+    pinhl.pin()
+    wait_complete()
+    equal('lsp', groups()[1].provider)
+    equal(2, #groups()[1].ranges)
+end)
+
+for _, mode in ipairs({ 'empty', 'error' }) do
+    test('LSP ' .. mode .. ' response falls back to original word after moving', function()
+        pinhl.setup()
+        lines({ 'alpha alpha beta beta' })
+        attach(mode)
+        pinhl.pin()
+        vim.api.nvim_win_set_cursor(0, { 1, 12 })
+        wait_complete()
+        equal('search', groups()[1].provider)
+        equal({ { 0, 0, 0, 5 }, { 0, 6, 0, 11 } }, groups()[1].ranges)
+    end)
+end
+
+test('LSP timeout falls back and late response is ignored', function()
+    pinhl.setup({ timeout_ms = 30 })
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    pinhl.pin()
+    wait_complete()
+    equal('search', groups()[1].provider)
+    vim.wait(350, function() return false end, 10)
+    equal(1, #groups())
+    equal('search', groups()[1].provider)
+end)
+
+test('pending toggle cancels and cannot repin on response', function()
+    pinhl.setup()
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    pinhl.toggle()
+    equal(true, groups()[1].pending)
+    pinhl.toggle()
+    vim.wait(350, function() return false end, 10)
+    equal({}, groups())
+end)
+
+test('edits invalidate pending LSP requests', function()
+    pinhl.setup()
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    pinhl.pin()
+    vim.api.nvim_buf_set_text(0, 0, 0, 0, 0, { 'x' })
+    wait_complete()
+    equal({}, groups())
+end)
+
+test('buffer unload cancels pending requests', function()
+    pinhl.setup()
+    lines({ 'alpha alpha' })
+    attach('delayed')
+    local bufnr = vim.api.nvim_get_current_buf()
+    pinhl.pin()
+    vim.api.nvim_buf_delete(bufnr, { force = true })
+    vim.wait(350, function() return false end, 10)
+    equal({}, pinhl.get_groups(bufnr))
+end)
+
+test('temporary highlights clear on movement and do not cover pins', function()
+    pinhl.setup()
+    lines({ 'alpha alpha beta beta' })
+    attach('normal')
+    local ns = vim.api.nvim_create_namespace('pinhl.temporary')
+    pinhl.document_highlight()
+    assert(
+        vim.wait(
+            1000,
+            function() return #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}) > 0 end,
+            10
+        )
+    )
+    vim.api.nvim_exec_autocmds('CursorMoved', {})
+    equal({}, vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+    pinhl.pin()
+    wait_complete()
+    pinhl.document_highlight()
+    vim.wait(100, function() return false end, 10)
+    equal({}, vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+    equal(1, #groups())
+end)
+
+for _, client in ipairs(clients) do
+    client:stop(true)
+end
+print(('%d passed, %d failed'):format(passed, #failures))
+if #failures > 0 then
+    vim.cmd.cquit(1)
+else
+    vim.cmd.qa({ bang = true })
+end
